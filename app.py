@@ -310,7 +310,9 @@ html,body,[class*="css"]{font-family:"Segoe UI",system-ui,sans-serif}
 
 /* top bar */
 div[data-testid="stHorizontalBlock"]:has(.topbar-marker){
-  background:var(--navy);margin:0 -50vw 18px;padding:10px 50vw;align-items:center}
+  background:var(--navy);margin:14px 0 22px;padding:10px 20px;border-radius:8px;
+  align-items:center;flex-wrap:nowrap!important;gap:12px}
+div[data-testid="stHorizontalBlock"]:has(.topbar-marker)>div[data-testid="stColumn"]{min-width:0!important}
 .topbar-title{color:#fff;font-weight:700;font-size:1.05rem;margin:0}
 .userchip{color:#fff;font-size:.9rem;text-align:right;white-space:nowrap}
 .userchip .av{display:inline-block;width:26px;height:26px;line-height:26px;border-radius:50%;
