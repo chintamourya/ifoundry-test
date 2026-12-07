@@ -5,6 +5,7 @@ Optional configuration (env vars or .streamlit/secrets.toml):
   CUSTOMER_NAME, LDAP_SERVER, LDAP_DOMAIN, DEMO_LOGIN (true/false),
   IFOUNDRY_URL, IFOUNDRY_TOKEN
 """
+import html
 import io
 import os
 import xml.etree.ElementTree as ET
@@ -14,7 +15,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="RateAnalyser", page_icon="📊", layout="wide")
+st.set_page_config(page_title="RateAnalyser", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
 
 def cfg(key, default=""):
@@ -95,7 +96,7 @@ for k, v in {
     "masters": {}, "validated": False, "factors": {}, "result": None,
     "mode": "Local demo rating", "url": cfg("IFOUNDRY_URL"),
     "token": cfg("IFOUNDRY_TOKEN"), "timeout": 30, "verify_ssl": True,
-    "content_type": "application/xml",
+    "content_type": "application/xml", "ver": {},
 }.items():
     ss.setdefault(k, v)
 
@@ -106,8 +107,8 @@ def go(page):
 
 
 def reset_analysis():
-    ss.update(product=None, plan=None, masters={}, validated=False,
-              factors={}, result=None)
+    ss.update(product=None, plan=None, masters={}, base={}, ver={},
+              validated=False, factors={}, result=None)
 
 
 # --------------------------------------------------------------------------
@@ -128,24 +129,78 @@ def authenticate(username, password):
     return cfg("DEMO_LOGIN", "true").lower() == "true" and bool(username and password)
 
 
-def login_page():
-    _, mid, _ = st.columns([1, 1.2, 1])
-    with mid:
-        st.title("RateAnalyser")
-        st.caption("Configurable insurance rate analysis for products, plans and factors.")
-        with st.form("login"):
-            st.subheader("Sign in")
-            st.caption("Use your corporate directory account.")
-            u = st.text_input("Username")
-            p = st.text_input("Password", type="password")
-            if st.form_submit_button("Sign in", use_container_width=True, type="primary"):
-                if authenticate(u, p):
-                    ss.user = u
-                    go("home")
-                else:
-                    st.error("Invalid credentials.")
-        st.caption("Authenticated through LDAP / Active Directory via the Identity "
-                   "Provider. A session token is issued after sign-in.")
+BASE_CSS = """
+<style>
+html, body, [class*="stApp"] { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; }
+.stApp { background: #f4f6fa; }
+[data-testid="stHeader"] { background: #0c2a5c; height: 56px; }
+[data-testid="stToolbar"], [data-testid="stDecoration"], footer { display: none !important; }
+[data-testid="stHeader"]::before {
+  content: "RateAnalyser - __CUSTOMER__"; color: #fff; font-weight: 700; font-size: 15px;
+  position: absolute; left: 56px; top: 18px; }
+[data-testid="stHeader"]::after {
+  content: "__USER_LABEL__"; color: #fff; font-size: 12px; position: absolute; right: 24px; top: 17px;
+  padding: 3px 10px 3px 10px; border-radius: 14px; background: rgba(255,255,255,.12); }
+[data-testid="stHeader"] button, [data-testid="stHeader"] svg { color: #fff !important; }
+.block-container { padding: 84px 40px 40px 40px; max-width: 1180px; margin-left: 0; }
+h1, h2, h3, h4 { color: #0c2a5c !important; letter-spacing: -.01em; }
+.crumb { font-size: 12px; color: #4b5668; margin-bottom: 0; }
+.ptitle { font-size: 30px; font-weight: 800; color: #0c2a5c; margin: 0 0 14px 0; line-height: 1.15; }
+.card-title { font-size: 16px; font-weight: 700; color: #0c2a5c; margin: 0 0 4px 0; }
+.card-sub { font-size: 12.5px; color: #4b5668; margin-bottom: 10px; }
+[class*="st-key-card"] { background: #fff; border: 1px solid #dde2ea; border-radius: 10px; padding: 18px 20px; }
+/* buttons */
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+  background: #0b63e0; border: 1px solid #0b63e0; color: #fff; font-weight: 600; border-radius: 6px; }
+[data-testid="stBaseButton-primary"]:hover { background: #0a54bd; border-color: #0a54bd; color: #fff; }
+[data-testid="stBaseButton-secondary"], [data-testid="stPopover"] button, [data-testid="stDownloadButton"] button {
+  background: #fff; border: 1px solid #0b63e0; color: #0b63e0; font-weight: 600; border-radius: 6px; }
+[data-testid="stBaseButton-secondary"]:hover, [data-testid="stDownloadButton"] button:hover {
+  background: #eef4ff; border-color: #0b63e0; color: #0b63e0; }
+/* stepper */
+.stepper { display: flex; align-items: center; gap: 8px; margin: 4px 0 18px 0; font-size: 13px; color: #4b5668; }
+.stepper .c { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; font-size: 11px; font-weight: 700; border: 1.5px solid #b8c1d1; color: #6b7587; background:#fff; }
+.stepper .done .c, .stepper .active .c { background: #0b63e0; border-color: #0b63e0; color: #fff; }
+.stepper .active { color: #0b63e0; font-weight: 700; }
+.stepper .s { display: inline-flex; align-items: center; gap: 6px; }
+.stepper .ln { width: 36px; height: 2px; background: #cfd6e3; }
+/* tables */
+table.ra { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.ra th { background: #e8eef9; color: #0c2a5c; text-align: left; padding: 8px 10px; font-weight: 700; }
+table.ra td { padding: 8px 10px; border-bottom: 1px solid #edf0f5; color: #1c2536; }
+.premium-label { font-size: 12.5px; color: #4b5668; }
+.premium { font-size: 40px; font-weight: 800; color: #0c2a5c; line-height: 1.1; }
+.badge-ok { color: #12794a; background: #e3f6ec; border-radius: 6px; padding: 7px 12px; font-weight: 600; font-size: 13px; display: inline-block; }
+[data-testid="stForm"] { background: #fff; border: 1px solid #dde2ea; border-radius: 10px; padding: 22px; }
+[data-testid="stCode"] pre { font-size: 12px; }
+</style>
+"""
+
+LOGIN_CSS = """
+<style>
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stHeader"]::before, [data-testid="stHeader"]::after { content: none; }
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
+.block-container { max-width: 100%; padding-top: 22vh; }
+.login-left { position: fixed; left: 0; top: 0; width: 50vw; height: 100vh; background: #0c2a5c;
+  display: flex; flex-direction: column; justify-content: center; padding: 0 64px; z-index: 0; }
+.login-left h1 { color: #fff !important; font-size: 40px; font-weight: 800; margin: 0 0 12px 0; }
+.login-left p { color: #dbe5f7; font-size: 15px; max-width: 360px; line-height: 1.5; margin: 0; }
+.login-note { font-size: 11.5px; color: #4b5668; margin-top: 12px; }
+</style>
+"""
+
+
+def inject_css():
+    if ss.user:
+        label = f"[{ss.user}]".replace('"', "")
+        st.markdown(BASE_CSS.replace("__CUSTOMER__", CUSTOMER.replace('"', ""))
+                    .replace("__USER_LABEL__", "\\\\1F464  " + label), unsafe_allow_html=True)
+    else:
+        st.markdown(BASE_CSS.replace("__CUSTOMER__", "").replace("__USER_LABEL__", ""),
+                    unsafe_allow_html=True)
+        st.markdown(LOGIN_CSS, unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------------
@@ -206,12 +261,14 @@ def call_service(xml_str):
 def export_excel(res):
     buf = io.BytesIO()
     sel = pd.DataFrame(list(ss.factors.items()), columns=["Factor", "Value"])
-    oth = pd.DataFrame(res["others"], columns=["Value", "Result"])
+    oth = pd.DataFrame([(str(a), str(b)) for a, b in res["others"]],
+                       columns=["Value", "Result"])
+    summary = pd.DataFrame([{"Product": ss.product, "Plan": ss.plan,
+                             "Premium": str(res["premium"])}])
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        pd.DataFrame([{"Product": ss.product, "Plan": ss.plan,
-                       "Premium": res["premium"]}]).to_excel(w, "Summary", index=False)
-        sel.to_excel(w, "Selected factors", index=False)
-        oth.to_excel(w, "Other values", index=False)
+        summary.to_excel(w, sheet_name="Summary", index=False)
+        sel.to_excel(w, sheet_name="Selected factors", index=False)
+        oth.to_excel(w, sheet_name="Other values", index=False)
     return buf.getvalue()
 
 
@@ -241,74 +298,158 @@ def export_pdf(res):
 
 
 # --------------------------------------------------------------------------
-# Layout helpers
+# Styling
 # --------------------------------------------------------------------------
-def header():
-    c1, c2 = st.columns([4, 1])
-    c1.markdown(f"### RateAnalyser - {CUSTOMER} `[{ss.user}]`")
-    if c2.button("Sign out", use_container_width=True):
-        ss.clear()
-        st.rerun()
-    st.divider()
+CSS = """
+<style>
+:root{--navy:#0b2a55;--blue:#0b63ce;--line:#e1e6ef;--muted:#6b7a90;--green:#1e9e63}
+.stApp{background:#f4f6fa;overflow-x:hidden}
+header[data-testid="stHeader"],footer,#MainMenu{display:none!important}
+.block-container{max-width:1180px;padding-top:0!important;padding-bottom:3rem}
+html,body,[class*="css"]{font-family:"Segoe UI",system-ui,sans-serif}
+
+/* top bar */
+div[data-testid="stHorizontalBlock"]:has(.topbar-marker){
+  background:var(--navy);margin:0 -50vw 18px;padding:10px 50vw;align-items:center}
+.topbar-title{color:#fff;font-weight:700;font-size:1.05rem;margin:0}
+.userchip{color:#fff;font-size:.9rem;text-align:right;white-space:nowrap}
+.userchip .av{display:inline-block;width:26px;height:26px;line-height:26px;border-radius:50%;
+  background:rgba(255,255,255,.18);text-align:center;margin-right:8px}
+div[data-testid="stHorizontalBlock"]:has(.topbar-marker) button{
+  background:transparent;color:#fff;border:1px solid rgba(255,255,255,.5);padding:2px 12px;min-height:0}
+
+/* titles */
+.crumb{color:var(--muted);font-size:.8rem;margin:0}
+.ptitle{font-size:1.7rem;font-weight:700;color:#14233d;margin:0 0 .6rem}
+
+/* stepper */
+.stepper{display:flex;align-items:center;margin:.2rem 0 1.1rem}
+.stp{display:flex;align-items:center;gap:8px;font-size:.85rem;color:var(--muted)}
+.stp .c{width:24px;height:24px;border-radius:50%;border:1.5px solid #b9c3d3;display:flex;
+  align-items:center;justify-content:center;font-size:.75rem;background:#fff;color:var(--muted)}
+.stp.done .c{background:var(--green);border-color:var(--green);color:#fff}
+.stp.done{color:#14233d}
+.stp.act .c{background:var(--blue);border-color:var(--blue);color:#fff}
+.stp.act{color:var(--blue);font-weight:700}
+.stepper .ln{width:44px;height:2px;background:#cfd6e3;margin:0 10px}
+
+/* cards */
+div[data-testid="stVerticalBlockBorderWrapper"]{background:#fff;border:1px solid var(--line)!important;
+  border-radius:8px;box-shadow:0 1px 2px rgba(16,32,64,.04)}
+.ctitle{font-weight:700;color:#14233d;font-size:1rem;margin:0}
+.csub{color:var(--muted);font-size:.85rem;margin:0}
+
+/* buttons */
+.stButton>button,.stDownloadButton>button,div[data-testid="stPopover"]>button{
+  border-radius:6px;font-weight:600;border:1px solid var(--blue);color:var(--blue);background:#fff}
+.stButton>button[kind="primary"],.stDownloadButton>button[kind="primary"],
+.stFormSubmitButton>button[kind="primary"]{background:var(--blue);color:#fff;border-color:var(--blue)}
+.stButton>button:disabled{opacity:.45}
+div[data-testid="stHorizontalBlock"]:has(.topbar-marker) button:hover{background:rgba(255,255,255,.15);color:#fff}
+
+/* badge / premium / xml */
+.badge{display:inline-block;background:#e3f6ec;color:#177a4c;font-size:.78rem;font-weight:600;
+  padding:3px 10px;border-radius:12px}
+.plabel{color:var(--muted);font-size:.85rem;margin:0}
+.pvalue{font-size:2.6rem;font-weight:700;color:var(--blue);margin:0;line-height:1.2}
+div[data-testid="stCode"] pre{font-size:.8rem}
+
+/* login */
+div[data-testid="stColumn"]:has(.login-left){background:var(--navy);min-height:100vh;padding:0 0 0 64px!important;
+  display:flex;flex-direction:column;justify-content:center}
+.login-left h1{color:#fff;font-size:2.4rem;margin:0 0 .6rem}
+.login-left p{color:#c9d6ee;max-width:280px;line-height:1.5}
+</style>
+"""
 
 
-def breadcrumb():
-    parts = ["Home"] + [x for x in (ss.product, ss.plan) if x]
-    st.caption(" › ".join(parts))
+def page_title(title, crumb=True):
+    if crumb:
+        parts = ["Home"] + [x for x in (ss.product, ss.plan) if x]
+        st.markdown(f'<p class="crumb">{" › ".join(parts)}</p>', unsafe_allow_html=True)
+    st.markdown(f'<p class="ptitle">{title}</p>', unsafe_allow_html=True)
 
 
 def stepper(active):
-    cols = st.columns(len(STEPS))
-    for i, (c, name) in enumerate(zip(cols, STEPS), 1):
+    out = []
+    for i, name in enumerate(STEPS, 1):
+        cls = "done" if i < active else ("act" if i == active else "")
         mark = "✓" if i < active else str(i)
-        c.markdown(f"**{mark} {name}**" if i == active else
-                   (f"{mark} {name}" if i < active else f":gray[{mark} {name}]"))
+        out.append(f'<div class="stp {cls}"><span class="c">{mark}</span>{name}</div>')
+        if i < len(STEPS):
+            out.append('<div class="ln"></div>')
+    st.markdown(f'<div class="stepper">{"".join(out)}</div>', unsafe_allow_html=True)
 
 
-def sidebar():
-    with st.sidebar:
-        st.header("Rating service")
-        ss.mode = st.radio("Rating mode",
-                           ["Local demo rating", "External service (iFoundry)"],
-                           index=0 if ss.mode.startswith("Local") else 1)
-        if ss.mode.startswith("External"):
-            ss.url = st.text_input("Service URL", ss.url, placeholder="https://.../rate")
-            ss.token = st.text_input("Bearer token (optional)", ss.token, type="password")
-            ss.content_type = st.selectbox("Content-Type",
-                                           ["application/xml", "text/xml"],
-                                           index=["application/xml", "text/xml"].index(ss.content_type))
-            ss.timeout = st.number_input("Timeout (s)", 5, 300, int(ss.timeout))
-            ss.verify_ssl = st.checkbox("Verify SSL certificate", ss.verify_ssl)
-            st.caption("The generated XML is sent as the raw POST body.")
+def topbar():
+    a, b, c = st.columns([6, 2.2, 1])
+    a.markdown(f'<span class="topbar-marker"></span><p class="topbar-title">'
+               f'RateAnalyser - {CUSTOMER}</p>', unsafe_allow_html=True)
+    b.markdown(f'<div class="userchip"><span class="av">👤</span>[{ss.user}]</div>',
+               unsafe_allow_html=True)
+    if c.button("Sign out", width="stretch"):
+        ss.clear()
+        st.rerun()
 
 
 # --------------------------------------------------------------------------
 # Pages
 # --------------------------------------------------------------------------
+def login_page():
+    st.markdown("<style>.block-container{max-width:100%!important;padding:0!important}</style>",
+                unsafe_allow_html=True)
+    left, right = st.columns([1, 2], gap="small")
+    with left:
+        st.markdown('<div class="login-left"><h1>RateAnalyser</h1>'
+                    '<p>Configurable insurance rate analysis for products, plans and factors.</p></div>',
+                    unsafe_allow_html=True)
+    with right:
+        st.markdown("<div style='height:18vh'></div>", unsafe_allow_html=True)
+        _, mid, _ = st.columns([1, 1.6, 1])
+        with mid:
+            with st.container(border=True):
+                with st.form("login", border=False):
+                    st.markdown('<p class="ctitle" style="font-size:1.3rem">Sign in</p>'
+                                '<p class="csub">Use your corporate directory account.</p>',
+                                unsafe_allow_html=True)
+                    u = st.text_input("Username", placeholder="Username")
+                    p = st.text_input("Password", type="password", placeholder="Password")
+                    if st.form_submit_button("Sign in", width="stretch", type="primary"):
+                        if authenticate(u, p):
+                            ss.user = u
+                            go("home")
+                        else:
+                            st.error("Invalid credentials.")
+                    st.caption("Authenticated through LDAP / Active Directory via the Identity "
+                               "Provider. A session token is issued after sign-in.")
+
+
 def home_page():
-    st.subheader("Products")
-    cols = st.columns(len(PRODUCTS))
-    for col, (name, p) in zip(cols, PRODUCTS.items()):
-        with col.container(border=True):
-            st.markdown(f"#### {name}")
-            st.caption("Plans: " + ", ".join(p["plans"]))
-            if st.button("Open", key=f"open_{name}", use_container_width=True):
+    page_title("Products", crumb=False)
+    cols = st.columns(3)
+    for i, (name, p) in enumerate(PRODUCTS.items()):
+        with cols[i % 3].container(border=True):
+            st.markdown(f'<p class="ctitle">{name}</p><p class="csub">Plans: '
+                        f'{", ".join(p["plans"])}</p>', unsafe_allow_html=True)
+            if st.button("Open", key=f"open_{name}", type="primary"):
                 reset_analysis()
                 ss.product = name
                 go("plan")
 
 
 def plan_page():
-    breadcrumb()
-    st.subheader("Select a plan")
+    page_title("Select a plan")
     stepper(1)
     p = PRODUCTS[ss.product]
-    for plan in p["plans"]:
-        with st.container(border=True):
-            a, b = st.columns([4, 1])
-            a.markdown(f"**{plan}**  \n:gray[{ss.product} plan]")
-            if b.button("Select plan", key=f"plan_{plan}", use_container_width=True):
+    cols = st.columns(3)
+    for i, plan in enumerate(p["plans"]):
+        with cols[i % 3].container(border=True):
+            st.markdown(f'<p class="ctitle">{plan}</p><p class="csub">{ss.product} plan</p>',
+                        unsafe_allow_html=True)
+            if st.button("Select plan", key=f"plan_{plan}", type="primary"):
                 ss.plan = plan
+                ss.base = {k: v.copy() for k, v in p["masters"].items()}
+                ss.ver = {k: 0 for k in p["masters"]}
                 ss.masters = {k: v.copy() for k, v in p["masters"].items()}
                 ss.validated = False
                 go("master")
@@ -326,36 +467,40 @@ def validate_masters():
             continue
         if df.isnull().any().any() or (df.astype(str).apply(lambda s: s.str.strip()) == "").any().any():
             errors.append(f"{name}: contains empty cells.")
-        for c in [c for c in df.columns if c.endswith("Code")]:
-            if df[c].duplicated().any():
-                pass  # duplicate codes allowed across repeated names; relax if needed
     return errors
 
 
 def master_page():
-    breadcrumb()
-    st.subheader("Master data")
+    page_title("Master data")
     stepper(2)
-    for name in ss.masters:
-        c1, c2 = st.columns([4, 1])
-        c1.markdown(f"**{name} Master**")
-        up = c2.file_uploader("Import", type=["csv", "xlsx"], key=f"imp_{name}",
-                              label_visibility="collapsed")
-        if up is not None and ss.get(f"done_{name}") != up.file_id:
-            df = pd.read_csv(up) if up.name.endswith(".csv") else pd.read_excel(up)
-            ss.masters[name] = df.astype(str)
-            ss[f"done_{name}"] = up.file_id
-            ss.validated = False
-            st.rerun()
-        edited = st.data_editor(ss.masters[name], num_rows="dynamic",
-                                use_container_width=True, key=f"ed_{name}")
-        if not edited.equals(ss.masters[name]):
+    for name in list(ss.base):
+        with st.container(border=True):
+            t, b1, b2 = st.columns([5, 1, 1])
+            t.markdown(f'<p class="ctitle">{name} Master</p>', unsafe_allow_html=True)
+            if b1.button("Add row", key=f"add_{name}", width="stretch"):
+                cur = ss.masters[name]
+                blank = pd.DataFrame([{c: "" for c in cur.columns}])
+                ss.base[name] = pd.concat([cur, blank], ignore_index=True)
+                ss.ver[name] += 1
+                ss.validated = False
+                st.rerun()
+            with b2.popover("Import", width="stretch"):
+                up = st.file_uploader("CSV or Excel", type=["csv", "xlsx"], key=f"imp_{name}")
+                if up is not None and ss.get(f"done_{name}") != (up.name, up.size):
+                    df = pd.read_csv(up) if up.name.endswith(".csv") else pd.read_excel(up)
+                    ss.base[name] = df.astype(str)
+                    ss[f"done_{name}"] = (up.name, up.size)
+                    ss.ver[name] += 1
+                    ss.validated = False
+                    st.rerun()
+            edited = st.data_editor(ss.base[name], num_rows="dynamic", hide_index=True,
+                                    width="stretch", key=f"ed_{name}_{ss.ver[name]}")
+            if not edited.reset_index(drop=True).equals(ss.masters[name].reset_index(drop=True)):
+                ss.validated = False
             ss.masters[name] = edited
-            ss.validated = False
-    st.caption("Use the empty bottom row of each table to add rows (Add row).")
 
-    a, b, c = st.columns([1, 1, 4])
-    if a.button("Validate master data"):
+    a, b, c = st.columns([1.3, 1, 5])
+    if a.button("Validate master data", width="stretch"):
         errs = validate_masters()
         if errs:
             for e in errs:
@@ -364,21 +509,37 @@ def master_page():
         else:
             ss.validated = True
     if ss.validated:
-        b.success("Validated")
-    if st.button("Start Analyse", type="primary", disabled=not ss.validated):
+        b.markdown('<span class="badge">Validated</span>', unsafe_allow_html=True)
+    d, e = st.columns([6, 1.2])
+    if d.button("Back"):
+        go("plan")
+    if e.button("Start Analyse", type="primary", disabled=not ss.validated, width="stretch"):
         ss.factors = {}
         go("factors")
-    if st.button("Back"):
-        go("plan")
+
+
+def service_settings():
+    with st.expander("Rating service settings", expanded=ss.mode.startswith("External")):
+        ss.mode = st.radio("Rating mode", ["Local demo rating", "External service (iFoundry)"],
+                           index=0 if ss.mode.startswith("Local") else 1, horizontal=True)
+        if ss.mode.startswith("External"):
+            c1, c2 = st.columns(2)
+            ss.url = c1.text_input("Service URL", ss.url, placeholder="https://.../rate")
+            ss.token = c2.text_input("Bearer token (optional)", ss.token, type="password")
+            c3, c4, c5 = st.columns(3)
+            types = ["application/xml", "text/xml"]
+            ss.content_type = c3.selectbox("Content-Type", types, index=types.index(ss.content_type))
+            ss.timeout = c4.number_input("Timeout (s)", 5, 300, int(ss.timeout))
+            ss.verify_ssl = c5.checkbox("Verify SSL certificate", ss.verify_ssl)
+            st.caption("The generated XML is sent as the raw POST body.")
 
 
 def factors_page():
-    breadcrumb()
-    st.subheader("Factor selection")
+    page_title("Factor selection")
     stepper(3)
     spec = PRODUCTS[ss.product]["factors"]
-    left, right = st.columns([1, 1])
-    with left:
+    left, right = st.columns([1.5, 1])
+    with left.container(border=True):
         grid = st.columns(2)
         for i, (label, _tag, table, col) in enumerate(spec):
             options = sorted({str(x) for x in ss.masters[table][col].dropna() if str(x).strip()})
@@ -387,21 +548,22 @@ def factors_page():
                                                  placeholder=f"Search or select {label}",
                                                  key=f"f_{label}")
     xml_str = build_xml(ss.product, ss.plan, {k: ss.get(f"f_{k}") for k in ss.factors})
-    with right:
-        st.markdown("**Request preview (XML)**")
+    with right.container(border=True):
+        st.markdown('<p class="ctitle">Request preview (XML)</p>', unsafe_allow_html=True)
         st.code(xml_str, language="xml")
         target = "external rating service" if ss.mode.startswith("External") else "local demo rater"
         st.caption(f"Sent to the {target} with HTTP POST.")
 
+    service_settings()
     missing = [k for k, v in ss.factors.items() if not v]
-    a, b, _ = st.columns([1, 1, 6])
+    a, b = st.columns([6, 1.2])
     if a.button("Back"):
         go("master")
-    if b.button("Analyse", type="primary", disabled=bool(missing)):
+    if b.button("Analyse", type="primary", disabled=bool(missing), width="stretch"):
         try:
             if ss.mode.startswith("External"):
                 if not ss.url:
-                    st.error("Enter the service URL in the sidebar.")
+                    st.error("Enter the service URL in Rating service settings.")
                     return
                 with st.spinner("Calling rating service..."):
                     ss.result = call_service(xml_str)
@@ -416,41 +578,46 @@ def factors_page():
 
 
 def result_page():
-    breadcrumb()
-    st.subheader("Analysis result")
+    page_title("Analysis result")
     stepper(4)
     res = ss.result
-    l, r = st.columns(2)
-    with l:
-        st.markdown("**Selected factors**")
+    l, r = st.columns([1, 1.6])
+    with l.container(border=True):
+        st.markdown('<p class="ctitle">Selected factors</p>', unsafe_allow_html=True)
         st.dataframe(pd.DataFrame(list(ss.factors.items()), columns=["Factor", "Value"]),
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
     with r:
-        st.metric("Premium", res["premium"])
-    st.markdown("**Other configured values**")
-    st.dataframe(pd.DataFrame(res["others"], columns=["Value", "Result"]),
-                 hide_index=True, use_container_width=True)
+        with st.container(border=True):
+            st.markdown(f'<p class="plabel">Premium</p><p class="pvalue">{res["premium"]}</p>',
+                        unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown('<p class="ctitle">Other configured values</p>', unsafe_allow_html=True)
+            st.dataframe(pd.DataFrame([(str(a), str(b)) for a, b in res["others"]],
+                                      columns=["Value", "Result"]),
+                         hide_index=True, width="stretch")
     with st.expander("Request XML / raw response"):
         st.code(res["xml"], language="xml")
         st.code(res["raw"], language="xml")
 
-    a, b, c = st.columns([1, 1, 1])
+    a, b, c, _ = st.columns([1.2, 1.2, 1.2, 4])
     a.download_button("Export Excel", export_excel(res), "rate_result.xlsx",
-                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                      type="primary", width="stretch")
     try:
-        b.download_button("Export PDF", export_pdf(res), "rate_result.pdf", "application/pdf")
+        b.download_button("Export PDF", export_pdf(res), "rate_result.pdf", "application/pdf",
+                          type="primary", width="stretch")
     except Exception as e:
         b.error(f"PDF unavailable: {e}")
-    if c.button("New analysis"):
+    if c.button("New analysis", width="stretch"):
         reset_analysis()
         go("home")
 
 
 # --------------------------------------------------------------------------
+st.markdown(CSS, unsafe_allow_html=True)
 if not ss.user:
     login_page()
 else:
-    sidebar()
-    header()
+    topbar()
     {"home": home_page, "plan": plan_page, "master": master_page,
      "factors": factors_page, "result": result_page}[ss.page]()
